@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/GradeDrive/moodle-local_gradedrive/security/advisories/new
+    about: Please report security problems privately, never in a public issue.
+  - name: Help with your GradeDrive account or marking
+    url: mailto:hello@gradedrive.com
+    about: Questions about your GradeDrive account, marking results or billing go to our support team.

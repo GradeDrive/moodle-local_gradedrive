@@ -1,0 +1,18 @@
+name: Question
+description: Ask about installing, setting up or using the Moodle plugin.
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: Questions about your GradeDrive account, marking results or billing are answered faster by email at hello@gradedrive.com.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Plugin and Moodle versions
+      placeholder: Plugin 0.6.0, Moodle 5.3

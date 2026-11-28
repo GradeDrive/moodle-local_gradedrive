@@ -1,0 +1,66 @@
+# Builds the plugin ZIP for a version tag and creates its GitHub release.
+# Tags are pushed by GradeDrive's release Action after the plugin passes
+# moodle-plugin-ci there. This workflow only needs this repository's own token.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build and check the ZIP
+        id: zip
+        run: |
+          set -euo pipefail
+          field() { sed -nE "s/^\\\$plugin->$1 = '?([^';]+)'?;.*/\\1/p" version.php; }
+          component="$(field component)"; version="$(field version)"; release="$(field release)"
+          [ "$component" = local_gradedrive ] || { echo "::error::component is not local_gradedrive"; exit 1; }
+          [[ "$version" =~ ^[0-9]{10}$ && "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version.php has an invalid version or release"; exit 1; }
+          [ "v$release" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME does not match release $release in version.php"; exit 1; }
+          zip="${component}-${release}-${version}.zip"
+          # .gitattributes keeps the repository files (.github, SECURITY.md, ...) out.
+          git archive --format=zip --prefix=gradedrive/ -o "$zip" HEAD
+          listing="$(unzip -Z1 "$zip")"
+          if grep -qv '^gradedrive/' <<<"$listing"; then echo "::error::entries outside gradedrive/"; exit 1; fi
+          for f in version.php LICENSE README.md CHANGES.md lang/en/local_gradedrive.php; do
+            grep -qx "gradedrive/$f" <<<"$listing" || { echo "::error::ZIP is missing $f"; exit 1; }
+          done
+          if grep -qE '(^|/)\.|^gradedrive/(SECURITY|CONTRIBUTING)\.md$' <<<"$listing"; then
+            echo "::error::ZIP contains hidden or repository files"; exit 1
+          fi
+          # Release notes: this version's section of CHANGES.md.
+          awk -v rel="$release" '
+            /^## / { inside = (index($0, "## " rel " ") == 1 || $0 == "## " rel) ; next }
+            inside { print }
+          ' CHANGES.md > notes.md
+          [ -s notes.md ] || { echo "::error::CHANGES.md has no section for $release"; exit 1; }
+          printf '\nInstall: Site administration > Plugins > Install plugins, then upload %s.\n' "$zip" >> notes.md
+          sha256sum "$zip"
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZIP: ${{ steps.zip.outputs.zip }}
+          RELEASE: ${{ steps.zip.outputs.release }}
+        run: |
+          # A published release is never changed: schools may already have its ZIP.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::error::Release $GITHUB_REF_NAME already exists; a new version needs a new tag."
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" "$ZIP" --verify-tag \
+            --title "local_gradedrive $RELEASE" --notes-file notes.md

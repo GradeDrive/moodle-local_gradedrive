@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest something the Moodle plugin could do.
+labels: ["enhancement", "triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do?
+      description: Describe what you're trying to achieve in Moodle and GradeDrive, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: How could the plugin help? Screenshots or examples are welcome.
+  - type: dropdown
+    id: role
+    attributes:
+      label: You are a
+      options:
+        - Moodle administrator
+        - Teacher
+        - Developer
+        - Other

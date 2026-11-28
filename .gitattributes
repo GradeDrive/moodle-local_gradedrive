@@ -1,0 +1,5 @@
+# Repository files stay out of the plugin ZIP (git archive), which holds only the plugin.
+/.gitattributes export-ignore
+/.github export-ignore
+/SECURITY.md export-ignore
+/CONTRIBUTING.md export-ignore
