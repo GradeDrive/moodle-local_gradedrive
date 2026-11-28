@@ -1,34 +1,76 @@
 # Builds the plugin ZIP for a version tag and creates its GitHub release.
 # Tags are pushed by GradeDrive's release Action after the plugin passes
 # moodle-plugin-ci there. This workflow only needs this repository's own token.
+#
+# It runs on the tag push, and also on every push to main and by hand: then it
+# releases the tag that version.php names, if that tag has no release yet. So a
+# release still happens if GitHub skips the tag's push event (as it did for
+# this repository's first push, which created the workflows and the tag at once).
+# A release that already exists is never changed.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Check out the tag
+      - name: Check out
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Find the tag to release
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            release="$(sed -nE "s/^\\\$plugin->release = '([^']+)';.*/\\1/p" version.php)"
+            tag="v$release"
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$tag is not a release tag"; exit 1; }
+          if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::notice::No tag $tag yet, so nothing to release."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          elif gh release view "$tag" >/dev/null 2>&1; then
+            echo "::notice::$tag is already released; a published release is never changed."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            git checkout -q "refs/tags/$tag"
+            echo "Releasing $tag ($(git rev-parse --short HEAD))."
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Build and check the ZIP
         id: zip
+        if: steps.tag.outputs.build == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
           field() { sed -nE "s/^\\\$plugin->$1 = '?([^';]+)'?;.*/\\1/p" version.php; }
           component="$(field component)"; version="$(field version)"; release="$(field release)"
           [ "$component" = local_gradedrive ] || { echo "::error::component is not local_gradedrive"; exit 1; }
           [[ "$version" =~ ^[0-9]{10}$ && "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version.php has an invalid version or release"; exit 1; }
-          [ "v$release" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME does not match release $release in version.php"; exit 1; }
+          [ "v$release" = "$TAG" ] || { echo "::error::tag $TAG does not match release $release in version.php"; exit 1; }
           zip="${component}-${release}-${version}.zip"
           # .gitattributes keeps the repository files (.github, SECURITY.md, ...) out.
           git archive --format=zip --prefix=gradedrive/ -o "$zip" HEAD
@@ -52,15 +94,12 @@ jobs:
           echo "release=$release" >> "$GITHUB_OUTPUT"
 
       - name: Create the GitHub release
+        if: steps.tag.outputs.build == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
           ZIP: ${{ steps.zip.outputs.zip }}
           RELEASE: ${{ steps.zip.outputs.release }}
         run: |
-          # A published release is never changed: schools may already have its ZIP.
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo "::error::Release $GITHUB_REF_NAME already exists; a new version needs a new tag."
-            exit 1
-          fi
-          gh release create "$GITHUB_REF_NAME" "$ZIP" --verify-tag \
+          gh release create "$TAG" "$ZIP" --verify-tag \
             --title "local_gradedrive $RELEASE" --notes-file notes.md
