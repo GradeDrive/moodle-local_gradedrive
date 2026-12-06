@@ -11,15 +11,20 @@ each teacher needs a GradeDrive account, and GradeDrive is where the marking
 happens. The plugin only gives GradeDrive the access a teacher approves.
 
 - **Requires:** Moodle 4.5 LTS to 5.3, with PostgreSQL or MySQL (the databases it is tested on).
-- **Maturity:** ALPHA.
+- **Maturity:** BETA.
 - **Support:** see [Support](#support).
 
 ## What it adds
 
 - **Setup page** (Site administration > Plugins > Local plugins > GradeDrive >
   Setup, `/local/gradedrive/setup.php`): a checklist with the current state of
-  everything GradeDrive needs, one "Enable GradeDrive" button that applies it,
-  and "Disable GradeDrive".
+  everything GradeDrive needs, one "Enable GradeDrive" button that applies it
+  and registers the site with GradeDrive for the client check (see
+  [Security notes](#security-notes-for-administrators)), and "Disable
+  GradeDrive".
+- **Scheduled task** "Disconnect GradeDrive from teachers who can no longer
+  connect" (`\local_gradedrive\task\revoke_lapsed_connections`, every 15
+  minutes): see [Security notes](#security-notes-for-administrators).
 - **Settings**: `local_gradedrive | gradedriveurl`, the GradeDrive address
   (empty by default, which keeps GradeDrive off; must be https, see
   [Development](#development) for the one exception), and `local_gradedrive |
@@ -70,8 +75,10 @@ happens. The plugin only gives GradeDrive the access a teacher approves.
   flow with PKCE (S256). The teacher signs in to Moodle as usual (SSO works),
   sees a consent page listing what GradeDrive can see and do, and clicks
   Allow. GradeDrive receives a token for that teacher only. Every Allow
-  deletes the teacher's earlier GradeDrive token and issues a new one that
-  expires after 365 days (restricted to the allowed IP range when set). The
+  issues a new token that expires after 365 days (restricted to the allowed
+  IP range when set); the teacher's earlier GradeDrive token keeps working
+  until GradeDrive's server claims the new one, and is deleted then. Connect
+  is refused during "Log in as". The
   consent page refuses to be framed (`X-Frame-Options: DENY`,
   `Content-Security-Policy: frame-ancestors 'none'`).
 - **Saving feedback** (`local_gradedrive_save_feedback`): `assignmentid`,
@@ -109,7 +116,11 @@ happens. The plugin only gives GradeDrive the access a teacher approves.
   PDF mark scheme. Students never see it; only people who can grade the
   Assignment (and GradeDrive acting for them) can open it. Anything that is
   not a PDF (by MIME type and content) is rejected on save, and the file is
-  always sent as a download, never shown inline.
+  always sent as a download, never shown inline. The mark scheme goes with
+  the Assignment when it is duplicated, backed up and restored, imported
+  into another course or copied with its course (any backup that includes
+  files). Nothing else GradeDrive keeps travels: connections are per
+  teacher, and a copy is not linked to the original's GradeDrive assessment.
 - **Links**: "GradeDrive" in the course navigation (under More) and "Mark
   with GradeDrive" in each Assignment's navigation, for users with the
   capability only.
@@ -128,7 +139,12 @@ administration > Plugins > Install plugins, or copy this folder to
    the GradeDrive URL to `https://gradedrive.com`. Optionally restrict
    GradeDrive tokens to a list of IP addresses.
 2. Site administration > Plugins > Local plugins > GradeDrive > Setup: read
-   the checklist, click "Enable GradeDrive".
+   the checklist, click "Enable GradeDrive". Moodle then takes you to
+   GradeDrive and straight back, to register the site for the client check
+   (no GradeDrive account is needed). Teachers can connect only once the site
+   is registered. If you upgraded from 0.6.0 or earlier, click "Register with
+   GradeDrive" on the same page once; teachers who are already connected keep
+   working meanwhile.
 
 Each teacher then goes to GradeDrive > Integrations > Connect Moodle, enters
 the Moodle address and clicks Allow on the Moodle consent page.
@@ -144,6 +160,7 @@ Exactly these, each shown with its current state before you click:
 | GradeDrive service | Enables the service above (installed disabled). |
 | GradeDrive connection role | Creates a role `local_gradedrive_connection` that allows only `webservice/rest:use`, at system level. |
 | GradeDrive URL | Not changed by the button; it is a normal setting. |
+| Client check | Once the rest is done, registers the site with GradeDrive (below). |
 
 Why a role: teacher tokens are issued in the system context (a token tied to
 one course could not reach the teacher's other courses), and Moodle's REST
@@ -181,22 +198,43 @@ other integrations may rely on them.
 
 - Each teacher's token works only with the GradeDrive service's functions,
   and only with that teacher's own permissions. It expires after a year, or
-  earlier when the teacher disconnects or you disable GradeDrive.
-- A GradeDrive token is issued when a signed-in teacher clicks Allow on the
-  consent page (`connect.php`), to whoever then completes the PKCE exchange
-  at `token.php`. That is normally GradeDrive, but a teacher could complete it
-  themselves and get a token with their own permissions. To make a token
-  useless anywhere else, set the allowed IP addresses.
+  earlier when the teacher disconnects, loses access (below) or you disable
+  GradeDrive.
+- **Client check.** A GradeDrive token is issued when a signed-in teacher
+  clicks Allow on the consent page (`connect.php`), to whoever then completes
+  the PKCE exchange at `token.php`. Once the site is registered with
+  GradeDrive, `token.php` also requires a per-site secret that only
+  GradeDrive's server holds, so a teacher can't complete the exchange
+  themselves and keep a token outside GradeDrive.
+  - Registering: "Enable GradeDrive" (or "Register with GradeDrive") posts a
+    one-time code (5 minutes) from your browser to GradeDrive, and
+    GradeDrive's server swaps it for a new secret at `register.php`. Moodle
+    keeps only the secret's SHA-256 hash; nobody can read the secret back
+    from Moodle. Registering again replaces it.
+  - Registration is required: until the site is registered, teachers can't
+    connect (the consent page asks them to fetch you) and `token.php` refuses
+    every exchange. Teachers who connected before keep working.
+  - The allowed IP addresses setting adds a second lock, if GradeDrive can
+    give you fixed outgoing addresses.
+- **Losing access ends the connection.** A scheduled task runs every 15
+  minutes and disconnects (deletes the GradeDrive token and removes the
+  connection role of) every connected user who no longer has
+  `local/gradedrive:connect` in any course, or whose account is suspended,
+  deleted or set to "No login". It needs Moodle's cron to be running.
 - If Moodle's own `login/token.php` is asked for a GradeDrive token (it hands
   out a user's existing token for any enabled service when given their
   username and password), the plugin deletes that token at once and the
   teacher has to connect again. If that happens unexpectedly, the teacher's
   password may be known to someone else.
-- A site administrator who connects gives GradeDrive an administrator's
-  reach. Connect with a teacher account.
-- Removing `local/gradedrive:connect` from a user stops them connecting and
-  hides the links, but a token they already have keeps working until it
-  expires. Use their Disconnect, or Disable GradeDrive, to end it.
+- **Site administrators can connect, and we recommend they don't.** A site
+  administrator holds every capability, so if one connects, GradeDrive gets a
+  token with the administrator's reach over the whole site: every course,
+  every student's work and every grade, not only the classes they teach
+  (still limited to the GradeDrive service's functions). Connect with a
+  teacher account that is enrolled only where you mark. The same applies to
+  any account that can grade assignments across the whole site, such as a
+  Manager at site level. The consent page warns such accounts before they
+  click Allow.
 - Report security problems privately: see `SECURITY.md` in the source
   repository, or email hello@gradedrive.com.
 
@@ -214,7 +252,8 @@ PHPUnit tests are in `tests/`. Run them with Moodle's PHPUnit set-up or
 ## Data and privacy
 
 The plugin stores only one-time codes (SHA-256 hashed, 5 minutes, deleted on
-first use). Tokens and role assignments are core records. The privacy
+first use) and, once the site is registered, the SHA-256 hash of the client
+secret and when it was made. Tokens and role assignments are core records. The privacy
 provider declares GradeDrive as an external location receiving names,
 emails, course contents, submissions and grades that the connected teacher can
 access.

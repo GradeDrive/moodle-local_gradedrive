@@ -93,6 +93,39 @@ final class setup_test extends \advanced_testcase {
     }
 
     /**
+     * A capability added to the connection role by hand, at site level or in a
+     * course, makes setup incomplete until Enable (or the scheduled task) removes it.
+     */
+    public function test_extra_role_capabilities(): void {
+        global $DB;
+        $this->resetAfterTest();
+        set_config('gradedriveurl', 'https://gradedrive.com', 'local_gradedrive');
+        setup::enable();
+        $role = setup::get_role();
+        $syscontext = \context_system::instance();
+        $coursecontext = \context_course::instance($this->getDataGenerator()->create_course()->id);
+
+        assign_capability('mod/assign:grade', CAP_ALLOW, $role->id, $syscontext->id);
+        $this->assertFalse(setup::is_complete());
+        setup::enable();
+        $this->assertTrue(setup::is_complete());
+
+        assign_capability('moodle/course:update', CAP_ALLOW, $role->id, $coursecontext->id);
+        assign_capability('webservice/rest:use', CAP_ALLOW, $role->id, $coursecontext->id);
+        assign_capability('moodle/site:config', CAP_PROHIBIT, $role->id, $syscontext->id);
+        $this->assertFalse(setup::is_complete());
+        $removed = setup::remove_extra_role_capabilities();
+        sort($removed);
+        $this->assertSame(['moodle/course:update', 'webservice/rest:use'], $removed);
+        $this->assertTrue(setup::is_complete());
+        $this->assertFalse($DB->record_exists('role_capabilities', ['roleid' => $role->id, 'contextid' => $coursecontext->id]));
+        $this->assertTrue($DB->record_exists('role_capabilities', [
+            'roleid' => $role->id, 'capability' => 'moodle/site:config', 'permission' => CAP_PROHIBIT,
+        ]), 'A prohibit takes nothing away from teachers, so it stays');
+        $this->assertSame([], setup::remove_extra_role_capabilities());
+    }
+
+    /**
      * Disable turns the service off, deletes tokens and codes, and removes the role from teachers.
      */
     public function test_disable_and_revoke(): void {

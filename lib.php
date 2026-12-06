@@ -55,6 +55,21 @@ function local_gradedrive_open_url(array $params): moodle_url {
 }
 
 /**
+ * Where a GradeDrive link in Moodle points: launch.php, which signs a
+ * connected teacher in to GradeDrive, or GradeDrive's plain Moodle link when
+ * launch sign-in is switched off on this site.
+ *
+ * @param array $params course, and for an Assignment also assign and cmid
+ * @return moodle_url
+ */
+function local_gradedrive_link_url(array $params): moodle_url {
+    if (!\local_gradedrive\launch::is_enabled()) {
+        return local_gradedrive_open_url($params);
+    }
+    return new moodle_url('/local/gradedrive/launch.php', $params + ['sesskey' => sesskey()]);
+}
+
+/**
  * Adds "GradeDrive" to the course navigation for users who can connect.
  *
  * @param navigation_node $parentnode
@@ -67,7 +82,7 @@ function local_gradedrive_extend_navigation_course(navigation_node $parentnode, 
     }
     $parentnode->add(
         get_string('courselink', 'local_gradedrive'),
-        local_gradedrive_open_url(['course' => $course->id]),
+        local_gradedrive_link_url(['course' => $course->id]),
         navigation_node::TYPE_CUSTOM,
         null,
         'local_gradedrive_course',
@@ -98,7 +113,7 @@ function local_gradedrive_extend_settings_navigation(settings_navigation $settin
     }
     $modulenode->add(
         get_string('assignlink', 'local_gradedrive'),
-        local_gradedrive_open_url(['course' => $cm->course, 'assign' => $cm->instance, 'cmid' => $cm->id]),
+        local_gradedrive_link_url(['course' => $cm->course, 'assign' => $cm->instance, 'cmid' => $cm->id]),
         navigation_node::TYPE_SETTING,
         null,
         'local_gradedrive_assign',

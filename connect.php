@@ -90,11 +90,14 @@ $stop = function (string $message, string $error) use ($redirecturi, $state, $OU
     exit;
 };
 
-if (isguestuser() || !connect::user_can_connect($USER->id)) {
-    $stop(get_string('notateacher', 'local_gradedrive'), 'access_denied');
+if ($refusal = connect::refusal_for_current_user()) {
+    $stop(get_string($refusal, 'local_gradedrive'), 'access_denied');
 }
 if (!setup::is_complete()) {
     $stop(get_string('notsetup', 'local_gradedrive'), 'temporarily_unavailable');
+}
+if (!setup::teachers_can_connect()) {
+    $stop(get_string('notregistered', 'local_gradedrive'), 'temporarily_unavailable');
 }
 
 if ($action === 'cancel' || $action === 'allow') {
@@ -120,6 +123,9 @@ echo html_writer::tag('p', get_string('connectsignedinas', 'local_gradedrive', (
     new moodle_url('/login/logout.php', ['sesskey' => sesskey()]),
     get_string('connectnotyou', 'local_gradedrive')
 ));
+if (connect::has_site_wide_reach($USER->id)) {
+    echo $OUTPUT->notification(get_string('connectsitewide', 'local_gradedrive'), 'warning', false);
+}
 if (setup::user_is_connected($USER->id)) {
     echo $OUTPUT->notification(get_string('connectalready', 'local_gradedrive'), 'info', false);
 }

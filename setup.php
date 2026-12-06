@@ -25,16 +25,66 @@
 require(__DIR__ . '/../../config.php');
 require_once($CFG->libdir . '/adminlib.php');
 
+use local_gradedrive\client_check;
 use local_gradedrive\setup;
 
 admin_externalpage_setup('local_gradedrive_setup');
 $PAGE->set_url(new moodle_url('/local/gradedrive/setup.php'));
 
 $action = optional_param('action', '', PARAM_ALPHA);
+// Set by GradeDrive when it sends the admin back after registering: only picks the message.
+$registration = optional_param('registration', '', PARAM_ALPHA);
+
+// Registers the site with GradeDrive: posts a one-time code from the admin's browser
+// to GradeDrive, whose server swaps it for the client secret at register.php.
+$register = function () use ($PAGE, $OUTPUT, $CFG): void {
+    $code = client_check::create_registration_code();
+    $PAGE->set_pagelayout('redirect');
+    $PAGE->set_title(get_string('registertitle', 'local_gradedrive'));
+    $PAGE->set_cacheable(false);
+    // GradeDrive checks the post's Origin, which a site-wide "no-referrer" policy would blank out.
+    $CFG->additionalhtmlhead = ($CFG->additionalhtmlhead ?? '')
+        . html_writer::empty_tag('meta', ['name' => 'referrer', 'content' => 'strict-origin-when-cross-origin']);
+    $PAGE->requires->js_init_code("document.getElementById('local_gradedrive_register').submit();");
+    echo $OUTPUT->header();
+    echo html_writer::tag('p', get_string('registeropening', 'local_gradedrive'));
+    echo html_writer::start_tag('form', [
+        'id' => 'local_gradedrive_register',
+        'method' => 'post',
+        'action' => client_check::get_endpoint(),
+    ]);
+    echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'site', 'value' => $CFG->wwwroot]);
+    echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'code', 'value' => $code]);
+    echo html_writer::tag('button', get_string('launchcontinue', 'local_gradedrive'), [
+        'type' => 'submit',
+        'class' => 'btn btn-primary',
+    ]);
+    echo html_writer::end_tag('form');
+    echo $OUTPUT->footer();
+    exit;
+};
+
+if ($action === 'register') {
+    require_sesskey();
+    if (!setup::is_complete()) {
+        redirect(
+            $PAGE->url,
+            get_string('registernotready', 'local_gradedrive'),
+            null,
+            \core\output\notification::NOTIFY_WARNING
+        );
+    }
+    $register();
+}
 if ($action === 'enable' || $action === 'disable') {
     require_sesskey();
     if ($action === 'enable') {
         setup::enable();
+        // Enabling also registers the site for the client check (a new secret each time), so a
+        // newly enabled site is protected from the start and Enable is the one fix for every setup problem.
+        if (setup::is_complete()) {
+            $register();
+        }
         $message = setup::is_complete() ? get_string('enabled', 'local_gradedrive')
             : get_string('enabledincomplete', 'local_gradedrive');
     } else {
@@ -79,9 +129,17 @@ echo html_writer::table($table);
 echo html_writer::tag('p', get_string('setupnotchanged', 'local_gradedrive'));
 
 $service = setup::get_service();
-$status = $complete ? get_string('statusready', 'local_gradedrive', setup::count_connected_users())
-    : get_string('statusnotready', 'local_gradedrive');
-echo $OUTPUT->notification($status, $complete ? 'success' : 'info', false);
+if (setup::teachers_can_connect()) {
+    echo $OUTPUT->notification(
+        get_string('statusready', 'local_gradedrive', setup::count_connected_users()),
+        'success',
+        false
+    );
+} else if ($complete) {
+    echo $OUTPUT->notification(get_string('statusregister', 'local_gradedrive'), 'warning', false);
+} else {
+    echo $OUTPUT->notification(get_string('statusnotready', 'local_gradedrive'), 'info', false);
+}
 
 echo html_writer::start_div('d-flex flex-wrap gap-2 mb-3');
 echo $OUTPUT->single_button(
@@ -101,5 +159,28 @@ if ($service && !empty($service->enabled)) {
 }
 echo html_writer::end_div();
 echo html_writer::tag('p', get_string('disableexplain', 'local_gradedrive'), ['class' => 'text-muted']);
+
+echo $OUTPUT->heading(get_string('clientcheck', 'local_gradedrive'), 3);
+echo html_writer::tag('p', get_string('clientcheck_desc', 'local_gradedrive'));
+$registered = client_check::registered_time();
+if ($registration === 'done' && $registered) {
+    echo $OUTPUT->notification(get_string('registerdone', 'local_gradedrive'), 'success', false);
+} else if ($registration === 'failed') {
+    echo $OUTPUT->notification(get_string('registerfailed', 'local_gradedrive'), 'error', false);
+}
+echo html_writer::tag(
+    'p',
+    $registered ? get_string('clientcheckon', 'local_gradedrive', userdate($registered))
+        : get_string('clientcheckoff', 'local_gradedrive'),
+    ['data-client-check' => $registered ? 'on' : 'off']
+);
+if ($complete) {
+    echo $OUTPUT->single_button(
+        new moodle_url($PAGE->url, ['action' => 'register']),
+        get_string($registered ? 'registeragain' : 'register', 'local_gradedrive'),
+        'post',
+        $registered ? [] : ['type' => 'primary']
+    );
+}
 
 echo $OUTPUT->footer();

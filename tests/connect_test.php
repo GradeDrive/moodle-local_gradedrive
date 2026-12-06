@@ -143,15 +143,98 @@ final class connect_test extends \advanced_testcase {
     }
 
     /**
-     * A new token replaces the user's earlier one and expires after a year.
+     * Allow keeps the working token until GradeDrive claims the new one, which
+     * expires after a year; the claim then retires the earlier token.
      */
-    public function test_issue_token_replaces_earlier(): void {
+    public function test_token_swapped_only_after_claim(): void {
         global $DB;
         $this->resetAfterTest();
-        [$user, $first] = $this->connected_teacher();
-        $second = connect::issue_token($user);
-        $this->assertFalse($DB->record_exists('external_tokens', ['id' => $first->id]));
-        $this->assertTrue($DB->record_exists('external_tokens', ['id' => $second->id]));
-        $this->assertGreaterThan(time() + 364 * DAYSECS, (int) $second->validuntil);
+        [$user, $working] = $this->connected_teacher();
+        $challenge = connect::challenge_for(self::VERIFIER);
+
+        // An Allow that is never completed leaves the working token alone.
+        $abandoned = connect::issue_token($user);
+        connect::issue_code($user->id, $abandoned->id, self::CALLBACK, $challenge);
+        $this->assertTrue($DB->record_exists('external_tokens', ['id' => $working->id]));
+        $this->assertGreaterThan(time() + 364 * DAYSECS, (int) $abandoned->validuntil);
+
+        // The next Allow drops the unclaimed token and its code, still not the working one.
+        $new = connect::issue_token($user);
+        $this->assertFalse($DB->record_exists('external_tokens', ['id' => $abandoned->id]));
+        $this->assertFalse($DB->record_exists('local_gradedrive_codes', ['tokenid' => $abandoned->id]));
+        $this->assertTrue($DB->record_exists('external_tokens', ['id' => $working->id]));
+
+        // A failed claim changes nothing either.
+        $code = connect::issue_code($user->id, $new->id, self::CALLBACK, $challenge);
+        $this->assertNull(connect::redeem_code($code, str_repeat('b', 43), self::CALLBACK));
+        $this->assertTrue($DB->record_exists('external_tokens', ['id' => $working->id]));
+
+        // The claim swaps them.
+        $code = connect::issue_code($user->id, $new->id, self::CALLBACK, $challenge);
+        [$claimed] = connect::redeem_code($code, self::VERIFIER, self::CALLBACK);
+        $this->assertEquals($new->id, $claimed->id);
+        $this->assertFalse($DB->record_exists('external_tokens', ['id' => $working->id]), 'The earlier token stops working');
+        $this->assertTrue($DB->record_exists('external_tokens', ['id' => $new->id]));
+    }
+
+    /**
+     * An expired code takes its unclaimed token with it; a claimed token stays.
+     */
+    public function test_purge_expired_drops_unclaimed_tokens(): void {
+        global $DB;
+        $this->resetAfterTest();
+        [$user, $working] = $this->connected_teacher();
+        $new = connect::issue_token($user);
+        connect::issue_code($user->id, $new->id, self::CALLBACK, connect::challenge_for(self::VERIFIER));
+        $DB->set_field('local_gradedrive_codes', 'timeexpires', time() - 1, ['userid' => $user->id]);
+
+        connect::purge_expired();
+        $this->assertFalse($DB->record_exists('external_tokens', ['id' => $new->id]));
+        $this->assertFalse($DB->record_exists('local_gradedrive_codes', ['userid' => $user->id]));
+        $this->assertTrue($DB->record_exists('external_tokens', ['id' => $working->id]));
+    }
+
+    /**
+     * Nobody can connect during "Log in as", not even as a teacher who could otherwise.
+     */
+    public function test_refused_during_log_in_as(): void {
+        $this->resetAfterTest();
+        set_config('gradedriveurl', 'https://gradedrive.example', 'local_gradedrive');
+        setup::enable();
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $teacher = $generator->create_and_enrol($course, 'editingteacher');
+        $student = $generator->create_and_enrol($course, 'student');
+
+        $this->setUser($teacher);
+        $this->assertNull(connect::refusal_for_current_user());
+        $this->setUser($student);
+        $this->assertSame('notateacher', connect::refusal_for_current_user());
+
+        $this->setAdminUser();
+        \core\session\manager::loginas($teacher->id, \context_system::instance());
+        $this->assertTrue(\core\session\manager::is_loggedinas());
+        $this->assertSame('connectloggedinas', connect::refusal_for_current_user());
+    }
+
+    /**
+     * Site administrators and site-level managers are warned on the consent page; teachers are not.
+     */
+    public function test_has_site_wide_reach(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $teacher = $generator->create_and_enrol($course, 'editingteacher');
+        $manager = $generator->create_and_enrol($course, 'editingteacher');
+        $managerrole = $DB->get_field('role', 'id', ['shortname' => 'manager']);
+        role_assign($managerrole, $manager->id, \context_system::instance()->id);
+        $categorymanager = $generator->create_and_enrol($course, 'editingteacher');
+        role_assign($managerrole, $categorymanager->id, \context_coursecat::instance($course->category)->id);
+
+        $this->assertTrue(connect::has_site_wide_reach(get_admin()->id));
+        $this->assertTrue(connect::has_site_wide_reach($manager->id));
+        $this->assertFalse(connect::has_site_wide_reach($teacher->id));
+        $this->assertFalse(connect::has_site_wide_reach($categorymanager->id), 'Reach over one category is not the whole site');
     }
 }

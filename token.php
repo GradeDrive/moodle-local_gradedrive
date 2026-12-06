@@ -17,9 +17,12 @@
 /**
  * Code exchange: GradeDrive's server swaps a one-time code for the teacher's token.
  *
- * POST, form-encoded: code, code_verifier, redirect_uri. No cookies, no login.
+ * POST, form-encoded: code, code_verifier, redirect_uri and client_secret, the
+ * secret the site gave GradeDrive when it registered (see
+ * \local_gradedrive\client_check). No cookies, no login.
  * 200 {"token","userid","fullname","siteurl","sitename","moodlerelease","pluginversion"}
  * 400 {"error":"invalid_request"} or {"error":"invalid_grant"}.
+ * 401 {"error":"invalid_client"}: the site hasn't registered, or the secret is missing or wrong.
  *
  * @package    local_gradedrive
  * @copyright  2026 Grade Drive Ltd
@@ -31,6 +34,7 @@ define('NO_DEBUG_DISPLAY', true);
 
 require(__DIR__ . '/../../config.php');
 
+use local_gradedrive\client_check;
 use local_gradedrive\connect;
 
 $PAGE->set_context(context_system::instance());
@@ -58,6 +62,11 @@ try {
     $redirecturi = $post->redirect_uri ?? '';
     if (!is_string($rawcode) || !is_string($verifier) || !is_string($redirecturi)) {
         $respond(400, ['error' => 'invalid_request']);
+    }
+    // The client check comes first, so without the site's secret a code is never
+    // looked at, let alone spent. RFC 6749 section 5.2 answers it with a 401.
+    if (!client_check::verify($post->client_secret ?? null)) {
+        $respond(401, ['error' => 'invalid_client']);
     }
     $code = clean_param($rawcode, PARAM_ALPHANUMEXT);
     if ($code === '' || $code !== $rawcode || !connect::is_valid_verifier($verifier) || $redirecturi === '') {

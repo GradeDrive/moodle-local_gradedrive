@@ -25,8 +25,8 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'local_gradedrive';
-$plugin->version = 2026112800;
-$plugin->release = '0.6.0';
+$plugin->version = 2026120600;
+$plugin->release = '0.7.0';
 $plugin->requires = 2024100700; // Moodle 4.5 LTS.
 $plugin->supported = [405, 503];
-$plugin->maturity = MATURITY_ALPHA;
+$plugin->maturity = MATURITY_BETA;

@@ -46,6 +46,12 @@ if ($hassiteconfig) {
             PARAM_RAW_TRIMMED,
             60
         ));
+        $settings->add(new admin_setting_configcheckbox(
+            'local_gradedrive/launchsignin',
+            new lang_string('launchsignin', 'local_gradedrive'),
+            new lang_string('launchsignin_desc', 'local_gradedrive'),
+            1
+        ));
         $settings->add(new \local_gradedrive\admin\setting_ip_range(
             'local_gradedrive/allowediprange',
             new lang_string('allowediprange', 'local_gradedrive'),

@@ -128,17 +128,52 @@ class connect {
         return !empty($courses);
     }
 
+    /**
+     * Whether a connection made by this user would reach the whole site: a site
+     * administrator, or someone who can grade assignments everywhere (such as a
+     * Manager at site level). Their token would carry that reach into GradeDrive,
+     * so the consent page warns them and suggests a teacher account instead.
+     *
+     * @param int $userid
+     * @return bool
+     */
+    public static function has_site_wide_reach(int $userid): bool {
+        return is_siteadmin($userid)
+            || has_capability('mod/assign:grade', \context_system::instance(), $userid);
+    }
+
+    /**
+     * Why the logged-in user may not connect, as a language string key, or null when they may.
+     *
+     * During "Log in as" the person at the keyboard is not the teacher, so a
+     * connection made then would hand the teacher's access to someone else's
+     * GradeDrive account: the teacher connects from their own login.
+     *
+     * @return string|null
+     */
+    public static function refusal_for_current_user(): ?string {
+        global $USER;
+        if (\core\session\manager::is_loggedinas()) {
+            return 'connectloggedinas';
+        }
+        if (isguestuser() || !self::user_can_connect($USER->id)) {
+            return 'notateacher';
+        }
+        return null;
+    }
+
     /** @var int Lifetime of a GradeDrive token in seconds (365 days). Teachers connect again after it. */
     public const TOKEN_TTL = 365 * DAYSECS;
 
     /**
-     * Issues a fresh GradeDrive token for the user, replacing any they had.
+     * Issues a new GradeDrive token for the user, to be claimed with a one-time code.
      *
-     * Every Allow deletes the user's earlier GradeDrive tokens (and their pending
-     * codes) and creates a new one that expires after TOKEN_TTL, restricted to the
-     * admin's allowed IP range when one is set. A token GradeDrive no longer holds
-     * (lost, or from an earlier connection) stops working as soon as the teacher
-     * connects again.
+     * The user's working token is left alone until GradeDrive's server claims the
+     * new one (redeem_code), so an Allow that is never completed (closed tab, a
+     * failed callback, a forged request) cannot cut off a connection that works.
+     * Earlier tokens that were never claimed are deleted with their codes. The
+     * new token expires after TOKEN_TTL and is restricted to the admin's allowed
+     * IP range when one is set.
      *
      * @param stdClass $user
      * @return stdClass external_tokens record
@@ -146,8 +181,7 @@ class connect {
     public static function issue_token(stdClass $user): stdClass {
         global $DB;
         $service = setup::get_service();
-        $DB->delete_records('external_tokens', ['userid' => $user->id, 'externalserviceid' => $service->id]);
-        $DB->delete_records('local_gradedrive_codes', ['userid' => $user->id]);
+        self::delete_unclaimed($user->id);
 
         $value = \core_external\util::generate_token(
             EXTERNAL_TOKEN_PERMANENT,
@@ -171,6 +205,20 @@ class connect {
         $event->trigger();
 
         return $token;
+    }
+
+    /**
+     * Deletes the user's pending codes and the unclaimed tokens they point to.
+     *
+     * @param int $userid
+     */
+    protected static function delete_unclaimed(int $userid): void {
+        global $DB;
+        $tokenids = $DB->get_fieldset_select('local_gradedrive_codes', 'tokenid', 'userid = ?', [$userid]);
+        if ($tokenids) {
+            $DB->delete_records_list('external_tokens', 'id', $tokenids);
+        }
+        $DB->delete_records('local_gradedrive_codes', ['userid' => $userid]);
     }
 
     /**
@@ -249,14 +297,25 @@ class connect {
         if (!$user || $user->deleted || $user->suspended) {
             return null;
         }
+        // GradeDrive now holds the new token: the user's earlier GradeDrive tokens stop working.
+        $DB->delete_records_select(
+            'external_tokens',
+            'userid = ? AND externalserviceid = ? AND id <> ?',
+            [$user->id, $service->id, $token->id]
+        );
         return [$token, $user];
     }
 
     /**
-     * Deletes expired codes.
+     * Deletes expired codes and the tokens they were issued for, which were never claimed.
      */
     public static function purge_expired(): void {
         global $DB;
-        $DB->delete_records_select('local_gradedrive_codes', 'timeexpires < ?', [time()]);
+        $now = time();
+        $tokenids = $DB->get_fieldset_select('local_gradedrive_codes', 'tokenid', 'timeexpires < ?', [$now]);
+        if ($tokenids) {
+            $DB->delete_records_list('external_tokens', 'id', $tokenids);
+        }
+        $DB->delete_records_select('local_gradedrive_codes', 'timeexpires < ?', [$now]);
     }
 }

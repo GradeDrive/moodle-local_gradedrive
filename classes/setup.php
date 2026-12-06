@@ -138,7 +138,11 @@ class setup {
     }
 
     /**
-     * Whether the connection role exists and allows webservice/rest:use at site level.
+     * Whether the connection role exists, allows webservice/rest:use at site level,
+     * and allows nothing else anywhere.
+     *
+     * The role is assigned at site level to every connected teacher, so anything
+     * else it allowed would reach every course on the site through their tokens.
      *
      * @return bool
      */
@@ -150,7 +154,44 @@ class setup {
             'contextid' => context_system::instance()->id,
             'capability' => self::CAPABILITY,
             'permission' => CAP_ALLOW,
-        ]);
+        ]) && !self::get_extra_role_capabilities($role->id);
+    }
+
+    /**
+     * Capabilities the connection role allows besides webservice/rest:use at site level.
+     *
+     * @param int $roleid
+     * @return stdClass[] role_capabilities records
+     */
+    protected static function get_extra_role_capabilities(int $roleid): array {
+        global $DB;
+        return $DB->get_records_select(
+            'role_capabilities',
+            'roleid = ? AND permission = ? AND (capability <> ? OR contextid <> ?)',
+            [$roleid, CAP_ALLOW, self::CAPABILITY, context_system::instance()->id]
+        );
+    }
+
+    /**
+     * Removes anything the connection role allows besides webservice/rest:use at
+     * site level. Run by Enable and by the scheduled task, so an extra capability
+     * added by hand is taken away again within minutes.
+     *
+     * @return string[] the capabilities removed
+     */
+    public static function remove_extra_role_capabilities(): array {
+        global $CFG;
+        require_once($CFG->libdir . '/accesslib.php');
+        $role = self::get_role();
+        if (!$role) {
+            return [];
+        }
+        $removed = [];
+        foreach (self::get_extra_role_capabilities($role->id) as $extra) {
+            unassign_capability($extra->capability, $role->id, $extra->contextid);
+            $removed[] = $extra->capability;
+        }
+        return array_values(array_unique($removed));
     }
 
     /**
@@ -191,7 +232,7 @@ class setup {
     }
 
     /**
-     * Whether every checklist item is done, so teachers can connect.
+     * Whether every checklist item is done, so the site can register with GradeDrive.
      *
      * @return bool
      */
@@ -202,6 +243,16 @@ class setup {
             }
         }
         return true;
+    }
+
+    /**
+     * Whether teachers can connect: the checklist is done and the site has
+     * registered with GradeDrive, so token.php can check GradeDrive's secret.
+     *
+     * @return bool
+     */
+    public static function teachers_can_connect(): bool {
+        return self::is_complete() && client_check::is_registered();
     }
 
     /**
@@ -251,6 +302,7 @@ class setup {
             $role = self::get_role();
         }
         assign_capability(self::CAPABILITY, CAP_ALLOW, $role->id, $syscontext->id, true);
+        self::remove_extra_role_capabilities();
 
         // Teachers who already hold a GradeDrive token keep working if the role was recreated.
         $userids = $DB->get_fieldset_select('external_tokens', 'DISTINCT userid', 'externalserviceid = ?', [$service->id]);
@@ -331,6 +383,54 @@ class setup {
         $DB->delete_records('local_gradedrive_codes', ['userid' => $userid]);
         delete_user_key('core_files', $userid);
         return $count;
+    }
+
+    /**
+     * Users who are connected (hold a GradeDrive token or the connection role) but
+     * can no longer connect: deleted, suspended or unable to log in, or without
+     * local/gradedrive:connect in any course.
+     *
+     * @return int[]
+     */
+    public static function get_lapsed_user_ids(): array {
+        global $DB;
+        $userids = [];
+        if ($service = self::get_service()) {
+            $userids = $DB->get_fieldset_select('external_tokens', 'DISTINCT userid', 'externalserviceid = ?', [$service->id]);
+        }
+        if ($role = self::get_role()) {
+            $userids = array_merge($userids, $DB->get_fieldset_select(
+                'role_assignments',
+                'DISTINCT userid',
+                'roleid = ? AND contextid = ? AND component = ?',
+                [$role->id, context_system::instance()->id, self::COMPONENT]
+            ));
+        }
+        $lapsed = [];
+        foreach (array_unique(array_map('intval', $userids)) as $userid) {
+            $user = \core_user::get_user($userid);
+            if (
+                !$user || $user->deleted || $user->suspended || $user->auth === 'nologin'
+                    || !connect::user_can_connect($userid)
+            ) {
+                $lapsed[] = $userid;
+            }
+        }
+        sort($lapsed);
+        return $lapsed;
+    }
+
+    /**
+     * Disconnects every user who can no longer connect (see get_lapsed_user_ids()).
+     *
+     * @return int[] the users disconnected
+     */
+    public static function revoke_lapsed_users(): array {
+        $userids = self::get_lapsed_user_ids();
+        foreach ($userids as $userid) {
+            self::revoke_user($userid);
+        }
+        return $userids;
     }
 
     /**
